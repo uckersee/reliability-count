@@ -7,12 +7,22 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1
         with:
           use-mathlib-cache: true
+          build: false
+      # The table modules are heavy kernel checks. Building several of them in
+      # parallel can exceed the memory of a hosted runner, so build them one at a time.
+      - name: Build (one heavy module at a time)
+        run: |
+          lake build ReliabilityCount.Frontier ReliabilityCount.Petersen.Graph ReliabilityCount.Icosidodecahedron.Graph
+          lake build ReliabilityCount.Petersen.Count
+          lake build ReliabilityCount.Petersen.Frontier
+          for i in $(seq 1 12); do lake build ReliabilityCount.Icosidodecahedron.Frontier$i; done
+          lake build
       - name: Axiom report
         run: |
           lake env lean Audit.lean | tee audit_output.txt
