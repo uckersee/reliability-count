@@ -1,0 +1,22 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          use-mathlib-cache: true
+      - name: Axiom report
+        run: |
+          lake env lean Audit.lean | tee audit_output.txt
+          test "$(grep -c 'depends on axioms' audit_output.txt)" -eq 20
+          if sed 's/.*depends on axioms: //' audit_output.txt | tr -d '[] ' | tr ',' '\n' | grep -v -x -e propext -e Classical.choice -e Quot.sound -e ''; then exit 1; fi
+      - name: Independent recount
+        run: python3 scripts/independent_count.py

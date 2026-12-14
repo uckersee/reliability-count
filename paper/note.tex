@@ -1,0 +1,467 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.6cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\newcommand{\Rel}{\operatorname{Rel}}
+\newcommand{\cnt}{\operatorname{cnt}}
+\newcommand{\gv}{\operatorname{gv}}
+\newcommand{\merge}{\operatorname{merge}}
+\newcommand{\lean}[1]{\textup{\texttt{#1}}}
+\newcommand{\N}{\mathbb{N}}
+\emergencystretch=3em
+
+\lstdefinelanguage{lean}{
+  morekeywords={def,theorem,lemma,by,fun,if,then,else,match,with,structure,where,import,open,namespace,end,noncomputable,abbrev,instance},
+  sensitive=true,
+  morecomment=[l]{--},
+  morecomment=[s]{/-}{-/}
+}
+\lstset{
+  language=lean,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\bfseries,
+  commentstyle=\itshape\color{black!60},
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framesep=4pt,
+  rulecolor=\color{black!30},
+  inputencoding=utf8,
+  extendedchars=true,
+  literate=
+   {ℕ}{{$\mathbb{N}$}}1 {ℤ}{{$\mathbb{Z}$}}1 {∑}{{$\sum$}}1 {∈}{{$\in$}}1 {∉}{{$\notin$}}1
+   {→}{{$\to$}}1 {∀}{{$\forall$}}1 {∃}{{$\exists$}}1 {≤}{{$\le$}}1 {≠}{{$\ne$}}1
+   {∧}{{$\land$}}1 {∨}{{$\lor$}}1 {↔}{{$\leftrightarrow$}}1 {×}{{$\times$}}1
+   {∅}{{$\emptyset$}}1 {∪}{{$\cup$}}1 {¬}{{$\lnot$}}1 {⟨}{{$\langle$}}1 {⟩}{{$\rangle$}}1
+   {↑}{{$\uparrow$}}1 {…}{{\dots}}1
+}
+
+\title{Kernel-checked reliability polynomials in Lean 4:\\
+a verified counter and checked frontier tables}
+\author{Tobias Hanika\thanks{Independent Researcher, Germany, \url{https://ikosi.dev}. \texttt{uckersee@icloud.com}}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The all-terminal reliability polynomial of a graph gives the probability that the graph stays
+connected when every edge fails independently with the same probability. Computing it is
+\#P-hard, and published values come from programs that are trusted but not verified. We describe a
+small Lean~4 development in which the whole polynomial of a concrete graph is a theorem checked
+by the Lean kernel. It has two parts. The first is a counter, a function on lists that the kernel
+can evaluate, together with a proof that it returns, for every $k$, the number of connected
+spanning subgraphs with exactly $k$ edges. The second is a certificate format for graphs with too
+many edge sets to enumerate: tables of a frontier (transfer) computation are produced by an
+untrusted script, and Lean checks every row of every table against the next table by arithmetic
+on numerals. As examples we obtain the polynomial of the Petersen graph, once by enumeration of
+all $2^{15}$ edge sets and once by tables, and all $61$ coefficients for the icosidodecahedral
+graph ($30$ vertices, $60$ edges, $2^{60}$ edge sets), including its
+$208{,}971{,}104{,}256{,}000$ spanning trees. No compiled evaluation (\lean{native\_decide}) is
+used; every theorem depends only on the three standard axioms of Lean with Mathlib.
+\end{abstract}
+
+\section{Introduction}
+
+Let $G=(V,E)$ be a finite simple graph with $m=|E|$ edges. Suppose every edge fails independently
+with probability $q$. The probability that the surviving edges still connect all vertices is
+\begin{equation}\label{eq:rel}
+  \Rel(G;q)\;=\;\sum_{\substack{S\subseteq E\\ (V,S)\ \text{connected}}}(1-q)^{|S|}\,q^{\,m-|S|}
+  \;=\;\sum_{k=0}^{m} c_k(G)\,(1-q)^{k}\,q^{\,m-k},
+\end{equation}
+where $c_k(G)$ is the number of sets of exactly $k$ edges whose spanning subgraph is connected.
+This is the \emph{all-terminal reliability polynomial}, going back to Moore and
+Shannon~\cite{MooreShannon} and treated at length by Colbourn~\cite{Colbourn}. It is an
+evaluation of the Tutte polynomial along the line $x=1$:
+$\Rel(G;q)=(1-q)^{n-1}q^{\,m-n+1}\,T_G(1,1/q)$ for a connected graph on $n$ vertices. Computing
+it is \#P-hard~\cite{ProvanBall}. In practice it is computed by deletion--contraction with
+isomorphism caching~\cite{HaggardPearceRoyle}, or by frontier methods that process the edges in
+a fixed order and keep only the partition induced on a small set of active
+vertices~\cite{SekineImaiTani,HardyLucetLimnios,KawaharaEtAl}. These programs are efficient, and
+their output is normally taken on trust.
+
+The aim of this note is modest: to make the result of such a computation a theorem of a proof
+assistant, with a trusted base as small as we could make it. The development is in
+Lean~4~\cite{Lean4} with Mathlib~\cite{Mathlib}. All computation inside proofs is done by the Lean
+kernel itself (\lean{decide +kernel}), not by compiled code: \lean{native\_decide}, which would
+add the compiler and an extra axiom to the trusted base, is not used. We report three things.
+\begin{enumerate}
+\item A counter $\cnt$ on lists (Section~\ref{sec:counter}) and a proof that for a graph given by
+  a list of its edges it returns $(c_0,c_1,\dots)$; consequently \eqref{eq:rel} is determined by
+  the value of $\cnt$ (Theorem~\ref{thm:counter}).
+\item A table format for a frontier computation and a proof that tables which pass a row-by-row
+  check determine the same counts (Section~\ref{sec:frontier}, Theorem~\ref{thm:tables}). The
+  tables are computed by an untrusted Python script; Lean only reads digits of numerals and
+  compares them.
+\item Two instances (Section~\ref{sec:results}): the Petersen graph and the icosidodecahedral
+  graph.
+\end{enumerate}
+
+We make no claim that the polynomials themselves are new. The one of the Petersen graph is
+classical, and both graphs are within easy reach of standard software. What we believe is new is
+the machine-checked status of the full coefficient lists, and the reusable checker. We did not
+find an earlier verification of a full reliability polynomial in a proof assistant, but our
+literature search was not exhaustive. Checking externally computed certificates inside a proof
+assistant by reflection is a well-established technique~\cite{Gonthier}; a recent example in
+Lean~4 is~\cite{PBLean}.
+
+The Lean sources, the generator, and independent Python checks are in the repository
+\begin{center}\url{https://github.com/uckersee/reliability-count}\end{center}
+which builds as an ordinary Lake package against Mathlib (tag \lean{v4.36.0}, Lean~4.36.0).
+
+\section{Statements}\label{sec:statements}
+
+Graphs are Mathlib's \lean{SimpleGraph}. For a finite set $S$ of unordered pairs,
+\lean{fromEdgeSet S} is the graph on all vertices whose edges are the non-diagonal members of $S$.
+The polynomial~\eqref{eq:rel} is defined directly, with $q=X$:
+\begin{lstlisting}
+noncomputable def relPoly {V : Type*} (G : SimpleGraph V) [Fintype G.edgeSet] :
+    Polynomial ℤ :=
+  ∑ S ∈ G.edgeFinset.powerset.filter (fun S => (fromEdgeSet ↑S).Connected),
+    (1 - X) ^ S.card * X ^ (G.edgeFinset.card - S.card)
+\end{lstlisting}
+(The source spells out the classical decidability instance of the filter;
+\lean{relPoly\_eq\_sum} restates the definition for an arbitrary instance.)
+The library PaperLib~\cite{PaperLib} defines a reliability polynomial through multigraphs. A
+separate small package in the repository proves that its
+\lean{SimpleGraph.reliabilityPoly} equals \lean{relPoly}, so the results below also hold for that
+definition; the main package does not depend on PaperLib.
+
+Vertices are numbered $0,\dots,n-1$ (\lean{Fin n}) and a graph is presented by a list
+$\ell$ of ordered pairs. The hypotheses ``the unordered pairs of $\ell$ are pairwise distinct''
+and ``they are exactly the edges of $G$'' appear as \lean{hnd} and \lean{hE}.
+
+\begin{theorem}[\lean{connected\_count}, \lean{relPoly\_eq\_count}]\label{thm:counter}
+Let $n>0$, let $G$ be a graph on $\{0,\dots,n-1\}$ and let $\ell$ be a duplicate-free list of
+its edges, of length $m$. Let $c=\cnt(\ell,[0,1,\dots,n-1],0)$. Then for every $k$ the number of
+$k$-element sets $S\subseteq E(G)$ with $(V,S)$ connected is the $k$-th entry of $c$, and
+\[
+  \lean{relPoly}\ G \;=\; \sum_{k=0}^{m} c_k\,(1-X)^k X^{m-k}.
+\]
+\end{theorem}
+In Lean (lightly abbreviated):
+\begin{lstlisting}
+theorem connected_count {n : ℕ} (hn : 0 < n) (G : SimpleGraph (Fin n))
+    [DecidableRel G.Adj] [DecidablePred (Conn n)] (l : List (Fin n × Fin n))
+    (hnd : (l.map toSym).Nodup) (hE : G.edgeFinset = (l.map toSym).toFinset) (k : ℕ) :
+    (∑ S ∈ G.edgeFinset.powerset, if Conn n S ∧ S.card = k then 1 else 0)
+      = look (cntL l (upFrom 0 n) 0) k
+\end{lstlisting}
+Here \lean{Conn n S} abbreviates \lean{(fromEdgeSet ↑S).Connected}, \lean{look L k} is the $k$-th
+entry of a list (zero beyond its end) and \lean{upFrom 0 n} is $[0,\dots,n-1]$.
+
+\section{The counter}\label{sec:counter}
+
+The counter keeps a list $L$ of $n$ natural numbers, one \emph{label} per vertex, and the number
+$u$ of edges chosen so far. For a pair $(a,b)$ let $\merge(L,a,b)$ be the list obtained from $L$
+by replacing every entry equal to $L_b$ by $L_a$. Writing $e_u$ for the list with a single $1$ at
+position $u$ and adding lists entrywise,
+\begin{align*}
+  \cnt([\,],L,u) &= \begin{cases} e_u & \text{if all entries of $L$ are equal,}\\ 0 & \text{otherwise,}\end{cases}\\
+  \cnt((a,b)::\ell,L,u) &= \cnt(\ell,L,u)\;+\;\cnt(\ell,\merge(L,a,b),u+1).
+\end{align*}
+This is the plain binary recursion over ``edge absent / edge present'' with a union--find
+structure degenerated to a list; it is written with structural recursion on lists of natural
+numbers so that the kernel can unfold it.
+
+The proof uses one invariant. A list $L$ \emph{represents} a set $S$ of edges if it has length
+$n$ and $L_u=L_v$ holds exactly when $u$ and $v$ are joined by a walk in $(V,S)$
+(\lean{Rep}). The list $[0,\dots,n-1]$ represents $\emptyset$ (\lean{rep\_init}); if $L$
+represents $S$ then $\merge(L,a,b)$ represents $S\cup\{ab\}$ (\lean{rep\_step}); and if $L$
+represents $S$ then all entries of $L$ agree if and only if $(V,S)$ is connected
+(\lean{leaf\_iff}). Induction over $\ell$ then gives the specification of the counter for
+arbitrary starting data:
+
+\begin{lemma}[\lean{cntL\_spec}]\label{lem:spec}
+If $L$ represents $S$, the edges of $\ell$ are pairwise distinct and none of them lies in $S$,
+then entry $k$ of $\cnt(\ell,L,|S|)$ is the number of subsets $T$ of the edges of $\ell$ such
+that $(V,S\cup T)$ is connected and $|S\cup T|=k$.
+\end{lemma}
+
+Theorem~\ref{thm:counter} is the case $S=\emptyset$, followed by sorting the sum
+in~\eqref{eq:rel} by $|S|$. For a concrete graph the counts are then obtained from a single
+kernel evaluation. For the Petersen graph this reads
+\begin{lstlisting}
+theorem petersen10_count : cntL petL (upFrom 0 10) 0 = petCounts := by
+  decide +kernel
+\end{lstlisting}
+where \lean{petCounts} is a literal list. The kernel visits all $2^{15}$ leaves of the
+recursion; this takes between 23 and 41 minutes on a 2020 laptop
+(Intel Core i7-1060NG7), depending on what else the machine is doing. The cost doubles with every edge, so
+this route ends somewhere above twenty edges.
+
+\section{Checked frontier tables}\label{sec:frontier}
+
+For larger graphs we do not run the counter. We prove facts about it that justify a
+frontier computation carried out elsewhere, and let Lean check the result of that computation.
+
+\paragraph{Three lemmas about the counter.}
+Let $n>0$ and let all lists have length $n$.
+\begin{itemize}
+\item \emph{Only the partition matters} (\lean{cntL\_congr}). If $L$ and $L'$ induce the same
+  partition of the vertices, i.e.\ $L_i=L_j\Leftrightarrow L'_i=L'_j$ for all $i,j$, then
+  $\cnt(\ell,L,u)=\cnt(\ell,L',u)$.
+\item \emph{Retiring a vertex} (\lean{cntL\_retire}). Let $x$ be a vertex that is not an end of
+  any pair in $\ell$. Suppose $L$ and $L'$ agree outside $x$, that $L_x=L_z$ for some $z\ne x$
+  and $L'_x=L'_y$ for some $y\ne x$. Then $\cnt(\ell,L,u)=\cnt(\ell,L',u)$. In words: once all
+  edges at $x$ have been processed and $x$ is not alone in its block, it is irrelevant which
+  block $x$ is recorded in.
+\item \emph{Dead states} (\lean{cntL\_zero}). If $x$ is not an end of any pair in $\ell$ and no
+  other vertex carries the label of $x$ (and $n\ge 2$), then $\cnt(\ell,L,u)=0$.
+\end{itemize}
+Each is a direct induction over $\ell$. We also remove the argument $u$: with $B=2^{64}$ put
+\[
+  \gv(\ell,L)\;=\;\sum_{k\ge 0}\cnt(\ell,L,0)_k\,B^k ,
+\]
+so that $\gv([\,],L)\in\{0,1\}$ and
+$\gv((a,b)::\ell,L)=\gv(\ell,L)+B\cdot\gv(\ell,\merge(L,a,b))$ (\lean{gv\_nil},
+\lean{gv\_cons}).
+
+\paragraph{Tables.}
+Fix an order of the edges and insert, after the last edge at a vertex $x$, a step ``retire
+$x$''; the last vertex $y$ to lose its edges is never retired. This gives a program of
+$m+(n-1)$ steps and a list $\ell_t$ of the edges that are still to come at step $t$. A
+\emph{table} for step $t$ consists of $m_t$ rows; row $j$ holds a \emph{key} $K_j$, a list of $n$
+labels below $32$ packed into one $5n$-bit field, and a value $V_j$. All keys of a table are
+packed into one natural number, all values into a second one, with fixed field widths, so a
+table is two numerals. The table is \emph{correct} if
+\begin{equation}\label{eq:tab}
+  \gv(\ell_t,K_j)=V_j\qquad\text{for all } j<m_t
+\end{equation}
+(\lean{Tab}). Correctness is propagated backwards from the last table by three row conditions.
+Each refers to the next table $(K',V')$ and to a third numeral of \emph{hints}, which names the
+rows of the next table to compare with, so that Lean never searches.
+\begin{itemize}
+\item \emph{After the last edge} (\lean{FinOK}): $V_j=1$ if all labels of $K_j$ agree, and
+  $V_j=0$ otherwise.
+\item \emph{Edge step for $ab$} (\lean{LinkOK}): the two hinted rows $i_1,i_2$ exist,
+  $K'_{i_1}=K_j$, the key $K'_{i_2}$ equals $\merge(K_j,a,b)$ or $\merge(K_j,b,a)$ entry by
+  entry, and $V_j=V'_{i_1}+B\cdot V'_{i_2}$.
+\item \emph{Retirement of $x$} (\lean{RetOK}): either no other vertex carries the label of $x$
+  in $K_j$ and $V_j=0$; or the hinted row $h$ exists, $K'_h$ agrees with $K_j$ outside $x$, in
+  $K'_h$ the vertex $x$ carries the label of $y$, and $V_j=V'_h$.
+\end{itemize}
+The retirement step is what keeps the tables small: all retired vertices are parked in the
+block of $y$, so two states that differ only in how retired vertices are distributed share a
+row. The number of rows is therefore the number of partitions that actually occur on the active
+vertices, as in the usual frontier method.
+
+\begin{theorem}[\lean{tab\_final}, \lean{tab\_link}, \lean{tab\_ret}, \lean{counts\_of\_tab}]\label{thm:tables}
+If every row of the last table satisfies \lean{FinOK}, then the last table is correct. If the
+table of step $t+1$ is correct and every row of the table of step $t$ satisfies the condition of
+its step, then the table of step $t$ is correct. If the table of step $0$ is correct, its row $0$
+has $n$ pairwise different labels, and $m\le 63$, then for every $k$
+\[
+  c_k(G)\;=\;\bigl\lfloor V_0/B^k\bigr\rfloor \bmod B .
+\]
+\end{theorem}
+The bound $m\le 63$ ensures $c_k\le 2^m<B$, so that the counts are the base-$B$ digits of $V_0$
+(\lean{gen\_digit}). The edge step uses \lean{gv\_cons} and \lean{cntL\_congr} (the latter also
+absorbs the two directions of $\merge$), the retirement step uses \lean{cntL\_retire} and
+\lean{cntL\_zero}.
+
+\paragraph{What the kernel does.}
+For each step the generated file contains the three numerals and one theorem of the form
+\begin{lstlisting}
+theorem ico_chk37 : ∀ j, j < 927 →
+    RetOK 30 10 29 ico_KT37 ico_VT37 2049 ico_KT38 ico_VT38 401 2049
+      ico_HT37 9 j := by
+  decide +kernel
+\end{lstlisting}
+(step $37$ of the second example: vertex $10$ is retired, $y=29$; the table has $927$ rows with
+$2049$-bit values, the next one $401$ rows, and hints are $9$ bits wide). The proposition is a bounded quantifier over a decidable
+predicate whose atoms are equalities and inequalities between fields read by shift, mask,
+division and remainder. The Lean kernel evaluates these operations on numerals with its built-in
+arbitrary-precision arithmetic, so a row costs a handful of big-number operations. Nothing
+is accumulated across rows, and no data structure is built inside Lean. Packing each table into a few numerals, instead of
+building lists or vectors of rows, is what keeps the kernel check practical.
+
+The tables and hints are written by a Python script of about 400 lines. It is not trusted: a
+wrong table makes a \lean{decide} fail. The edge order only influences the size of the tables,
+not the meaning of the final theorem, because Theorem~\ref{thm:counter} holds for every
+duplicate-free list of the edges.
+
+\section{Results}\label{sec:results}
+
+\subsection{The Petersen graph}
+
+\begin{theorem}[\lean{petersen10\_connected\_count}, \lean{petersen10\_relPoly}]
+For the Petersen graph, $c_k=0$ for $k<9$ and
+\[
+  (c_9,\dots,c_{15})=(2000,\;2172,\;1230,\;445,\;105,\;15,\;1).
+\]
+Hence, with $p=1-q$,
+\[
+  \Rel(q)=2000\,p^{9}q^{6}+2172\,p^{10}q^{5}+1230\,p^{11}q^{4}+445\,p^{12}q^{3}
+          +105\,p^{13}q^{2}+15\,p^{14}q+p^{15}.
+\]
+\end{theorem}
+The counts are proved twice: by the kernel run of Section~\ref{sec:counter}, and by tables
+(\lean{petersen10\_frontier\_count}; $24$~steps, $435$ rows, at most $72$ rows per table, checked
+in about a quarter of a minute). The value $c_9=2000$ is the number of spanning trees, and the sum of
+the counts, $5968$, is the number of connected spanning subgraphs. Expanding (outside Lean) gives
+$1-\Rel(q)=10q^{3}+15q^{4}+6q^{5}-80q^{6}-\dots$; the leading coefficient counts the ten vertex
+stars, which are the only disconnecting sets of three edges.
+
+\subsection{The icosidodecahedral graph}
+
+The second graph has $30$ vertices and $60$ edges and is $4$-regular. It is given in Lean by an
+explicit list of $60$ pairs (\lean{icoEdges}). A script in the repository checks with a standard
+isomorphism test that this list is a copy of the line graph of the dodecahedral graph, which is
+the graph of the icosidodecahedron. \emph{This identification is not proved in Lean}: formally,
+the theorem below is about the graph defined by the list.
+The graph came up as the graph of nodes and members of the Ikosi-One frame
+(\url{https://ikosi.dev}), whose resistance to member failures motivated this computation.
+
+\begin{theorem}[\lean{icosidodecahedron\_connected\_count}, \lean{\_relPoly\_sum}]\label{thm:ico}
+For the graph $G$ given by \lean{icoEdges}, $c_k(G)=0$ for $k<29$, and $c_{29},\dots,c_{60}$ are
+the entries of Table~\ref{tab:ico}. In particular $G$ has
+$208{,}971{,}104{,}256{,}000$ spanning trees
+(\lean{icosidodecahedron\_spanning\_tree\_count}), and
+$\Rel(G;q)=\sum_{k=29}^{60}c_k\,(1-q)^k q^{60-k}$.
+\end{theorem}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{rr@{\qquad}rr}
+\toprule
+$k$ & $c_k$ & $k$ & $c_k$\\
+\midrule
+29 & 208\,971\,104\,256\,000 & 45 & 48\,450\,541\,741\,800\\
+30 & 1\,231\,188\,089\,241\,600 & 46 & 16\,219\,127\,639\,280\\
+31 & 3\,660\,252\,846\,704\,640 & 47 & 4\,928\,922\,710\,280\\
+32 & 7\,345\,010\,744\,974\,080 & 48 & 1\,355\,096\,701\,690\\
+33 & 11\,213\,308\,873\,749\,600 & 49 & 335\,530\,524\,480\\
+34 & 13\,898\,136\,417\,531\,840 & 50 & 74\,397\,815\,412\\
+35 & 14\,554\,546\,000\,783\,776 & 51 & 14\,666\,741\,520\\
+36 & 13\,219\,092\,991\,305\,000 & 52 & 2\,547\,494\,250\\
+37 & 10\,598\,151\,398\,253\,480 & 53 & 385\,371\,120\\
+38 & 7\,591\,749\,846\,375\,780 & 54 & 50\,017\,580\\
+39 & 4\,899\,490\,315\,421\,760 & 55 & 5\,459\,832\\
+40 & 2\,864\,905\,502\,162\,817 & 56 & 487\,605\\
+41 & 1\,523\,442\,478\,539\,060 & 57 & 34\,220\\
+42 & 738\,348\,589\,708\,770 & 58 & 1\,770\\
+43 & 326\,488\,897\,510\,740 & 59 & 60\\
+44 & 131\,725\,133\,684\,925 & 60 & 1\\
+\bottomrule
+\end{tabular}
+\caption{Number $c_k$ of sets of exactly $k$ edges of the icosidodecahedral graph whose spanning
+subgraph is connected. The sum is $94{,}076{,}190{,}502{,}944{,}768$.}\label{tab:ico}
+\end{table}
+
+The certificate consists of $90$ tables ($60$ edge steps and $29$ retirements) with $20{,}407$
+rows in total and at most $927$ rows per table; the widest value field has $3841$ bits. The
+generated Lean source is about $10$~MB in twelve files, and the kernel checks take
+35~minutes in total on the same laptop when run alone, and 67~minutes when run next to the
+Petersen enumeration.
+
+\paragraph{Checks outside Lean.}
+These are not part of the proof, but they guard against stating a theorem about the wrong
+object. (i) The matrix-tree theorem, evaluated in exact rational arithmetic, gives
+$208{,}971{,}104{,}256{,}000$ for the list \lean{icoEdges} and $2000$ for the Petersen list.
+(ii) $c_{60-j}=\binom{60}{j}$ for $j\le 3$ and $c_{56}=\binom{60}{4}-30$, as it must be for a
+$4$-regular graph in which the only disconnecting sets of four edges are the $30$ vertex stars.
+(iii) A second Python program, which shares neither code nor edge order with the generator,
+reproduces all $61$ counts. (iv) Exact evaluation of the polynomial gives a disconnection
+probability $1-\Rel(q)$ of $3.0008\times 10^{-7}$ at $q=0.01$ and $3.065\times 10^{-3}$ at
+$q=0.1$ for the icosidodecahedral graph, and $1.0151\times 10^{-5}$ and $1.1433\times 10^{-2}$
+for the Petersen graph.
+
+\section{Trusted base, limits, and reproduction}\label{sec:trust}
+
+\paragraph{What has to be trusted.}
+The Lean~4 kernel, including its arbitrary-precision arithmetic on natural-number literals; the
+definitions of Mathlib that occur in the statements (\lean{SimpleGraph}, \lean{fromEdgeSet},
+\lean{Connected}, \lean{Finset}, \lean{Polynomial}); the definition of \lean{relPoly} quoted in
+Section~\ref{sec:statements}; and the two edge lists. For every theorem named in this note the command \lean{\#print axioms} reports no axiom other
+than \lean{propext}, \lean{Classical.choice} and \lean{Quot.sound} (the pure kernel run
+\lean{petersen10\_count} uses \lean{propext} only); the repository contains the file that produces this report. Classical choice enters
+through the decidability of connectedness in the statements and through Mathlib; the
+computations themselves are constructive evaluations. The Python generator, the hints and the
+edge order are not trusted.
+
+\paragraph{Limits.}
+The table checker as written packs labels into $5$ bits and counts into $64$ bits, so it
+applies to graphs with at most $32$ vertices and $63$ edges. Both are parameters of the packing,
+not of the method. The cost is governed by the number of rows, hence by the frontier width of
+the edge order, as for any frontier method; the vertex order used for the icosidodecahedral graph is stored in the
+repository. The development treats simple graphs and the all-terminal polynomial
+only.
+
+\paragraph{Reproduction.}
+With \lean{elan} installed, \lean{lake exe cache get} followed by \lean{lake build} in the
+repository checks everything; \lean{lake env lean Audit.lean} prints the axiom report.
+\lean{python3 scripts/gen\_frontier.py .} regenerates the table files byte for byte.
+
+\paragraph{Use of AI tools.}
+The Lean development, the generator scripts and the text of this note were written with the help of Claude (Anthropic), an AI model, working under the direction of the author. The author has read all of it and takes responsibility for the content. The correctness of the theorems does not rest on that process: it is checked by the Lean kernel.
+
+\begin{thebibliography}{99}
+
+\bibitem{Colbourn}
+C.~J. Colbourn, \emph{The Combinatorics of Network Reliability}, Oxford University Press, 1987.
+
+\bibitem{Gonthier}
+G.~Gonthier, Formal proof---the four-color theorem, \emph{Notices of the American Mathematical
+Society} 55 (2008), no.~11, 1382--1393.
+
+\bibitem{HaggardPearceRoyle}
+G.~Haggard, D.~J. Pearce and G.~Royle, Computing Tutte polynomials, \emph{ACM Transactions on
+Mathematical Software} 37 (2010), no.~3, Article~24. \href{https://doi.org/10.1145/1824801.1824802}{doi:10.1145/1824801.1824802}.
+
+\bibitem{HardyLucetLimnios}
+G.~Hardy, C.~Lucet and N.~Limnios, $K$-terminal network reliability measures with binary
+decision diagrams, \emph{IEEE Transactions on Reliability} 56 (2007), no.~3, 506--515.
+
+\bibitem{KawaharaEtAl}
+J.~Kawahara, T.~Inoue, H.~Iwashita and S.~Minato, Frontier-based search for enumerating all
+constrained subgraphs with compressed representation, \emph{IEICE Transactions on Fundamentals of
+Electronics, Communications and Computer Sciences} E100-A (2017), no.~9, 1773--1784.
+
+\bibitem{Lean4}
+L.~de~Moura and S.~Ullrich, The Lean~4 theorem prover and programming language, in:
+\emph{Automated Deduction -- CADE~28}, Lecture Notes in Computer Science 12699, Springer, 2021,
+625--635.
+
+\bibitem{Mathlib}
+The mathlib Community, The Lean mathematical library, in: \emph{Proceedings of the 9th ACM SIGPLAN
+International Conference on Certified Programs and Proofs (CPP~2020)}, ACM, 2020, 367--381.
+
+\bibitem{MooreShannon}
+E.~F. Moore and C.~E. Shannon, Reliable circuits using less reliable relays, \emph{Journal of the
+Franklin Institute} 262 (1956), 191--208 and 281--297.
+
+\bibitem{PaperLib}
+Google DeepMind, \emph{Formal Papers and PaperLib}, software repository,
+\url{https://github.com/google-deepmind/formal-papers}, commit \lean{91adefe}, December 2026.
+
+\bibitem{ProvanBall}
+J.~S. Provan and M.~O. Ball, The complexity of counting cuts and of computing the probability
+that a graph is connected, \emph{SIAM Journal on Computing} 12 (1983), no.~4, 777--788.
+
+\bibitem{SekineImaiTani}
+K.~Sekine, H.~Imai and S.~Tani, Computing the Tutte polynomial of a graph of moderate size, in:
+\emph{Algorithms and Computations (ISAAC~1995)}, Lecture Notes in Computer Science 1004,
+Springer, 1995. \href{https://doi.org/10.1007/BFb0015427}{doi:10.1007/BFb0015427}.
+
+\bibitem{PBLean}
+S.~Szeider, PBLean: Pseudo-Boolean proof certificates for Lean~4, preprint,
+\href{https://arxiv.org/abs/2602.08692}{arXiv:2602.08692}, 2026.
+
+\end{thebibliography}
+
+\end{document}

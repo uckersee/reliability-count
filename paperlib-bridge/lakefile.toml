@@ -1,0 +1,15 @@
+name = "ReliabilityCountBridge"
+defaultTargets = ["Bridge"]
+
+[[require]]
+name = "ReliabilityCount"
+path = ".."
+
+# PaperLib (google-deepmind/formal-papers, Apache-2.0), pinned.
+[[require]]
+name = "FormalPapers"
+git = "https://github.com/google-deepmind/formal-papers"
+rev = "91adefe6461210c45db016e24d90cbff62062886"
+
+[[lean_lib]]
+name = "Bridge"

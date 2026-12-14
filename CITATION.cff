@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the note in paper/."
+title: "reliability-count: kernel-checked reliability polynomials in Lean 4"
+authors:
+  - family-names: "Hanika"
+    given-names: "Tobias"
+license: Apache-2.0
+repository-code: "https://github.com/uckersee/reliability-count"
+date-released: 2026-12-14
