@@ -22,11 +22,17 @@ jobs:
           lake build ReliabilityCount.Petersen.Count
           lake build ReliabilityCount.Petersen.Frontier
           for i in $(seq 1 12); do lake build ReliabilityCount.Icosidodecahedron.Frontier$i; done
+          lake build ReliabilityCount.Petersen.NodeSplitTab ReliabilityCount.Petersen.NodeSilentTab
+          for t in NodeSplitTabA NodeSplitTabB NodeSilentTab; do lake build ReliabilityCount.Icosidodecahedron.$t; done
           lake build
       - name: Axiom report
         run: |
           lake env lean Audit.lean | tee audit_output.txt
-          test "$(grep -c 'depends on axioms' audit_output.txt)" -eq 20
+          test "$(grep -c 'depends on axioms' audit_output.txt)" -eq 53
           if sed 's/.*depends on axioms: //' audit_output.txt | tr -d '[] ' | tr ',' '\n' | grep -v -x -e propext -e Classical.choice -e Quot.sound -e ''; then exit 1; fi
       - name: Independent recount
         run: python3 scripts/independent_count.py
+      - name: Independent node-failure recount and table regeneration
+        run: |
+          python3 scripts/node/node_count_check.py
+          bash scripts/node/regenerate.sh /tmp/node_regen

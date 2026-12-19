@@ -71,7 +71,9 @@ untrusted script, and Lean checks every row of every table against the next tabl
 on numerals. As examples we obtain the polynomial of the Petersen graph, once by enumeration of
 all $2^{15}$ edge sets and once by tables, and all $61$ coefficients for the icosidodecahedral
 graph ($30$ vertices, $60$ edges, $2^{60}$ edge sets), including its
-$208{,}971{,}104{,}256{,}000$ spanning trees. No compiled evaluation (\lean{native\_decide}) is
+$208{,}971{,}104{,}256{,}000$ spanning trees. The same technique handles vertex failures: we prove
+the vertex connectivity of both graphs and every coefficient of the probabilities that the
+surviving vertices split and that a failed vertex has no surviving neighbour. No compiled evaluation (\lean{native\_decide}) is
 used; every theorem depends only on the three standard axioms of Lean with Mathlib.
 \end{abstract}
 
@@ -109,6 +111,9 @@ add the compiler and an extra axiom to the trusted base, is not used. We report 
   compares them.
 \item Two instances (Section~\ref{sec:results}): the Petersen graph and the icosidodecahedral
   graph.
+\item The same two graphs under vertex failures (Section~\ref{sec:nodes}): vertex connectivity,
+  and every coefficient of two vertex-failure polynomials, by a kernel-checked test on all small
+  vertex sets and by checked tables over the vertices.
 \end{enumerate}
 
 We make no claim that the polynomials themselves are new. The one of the Petersen graph is
@@ -381,15 +386,131 @@ probability $1-\Rel(q)$ of $3.0008\times 10^{-7}$ at $q=0.01$ and $3.065\times 1
 $q=0.1$ for the icosidodecahedral graph, and $1.0151\times 10^{-5}$ and $1.1433\times 10^{-2}$
 for the Petersen graph.
 
+\section{Node failures}\label{sec:nodes}
+
+The same approach covers a second failure model, in which the edges are reliable and the
+vertices fail. Every vertex fails independently with probability $p$. For a set $S$ of failed
+vertices we look at two events.
+\begin{itemize}
+\item \emph{The survivors split} (\lean{NodeSplit G S}): the subgraph induced on $V\setminus S$
+  is not preconnected. With no survivor or one survivor it counts as joined.
+\item \emph{A silent failure} (\lean{NodeSilent G S}): some failed vertex has all its neighbours
+  in $S$, so that no surviving neighbour is left to notice it.
+\end{itemize}
+For an event $\mathcal{E}$ the probability is
+\begin{equation}\label{eq:node}
+  P_{\mathcal{E}}(G;p)\;=\;\sum_{\substack{S\subseteq V\\ \mathcal{E}(S)}}p^{|S|}(1-p)^{\,n-|S|}
+  \;=\;\sum_{k=0}^{n}e_k(G)\,p^{k}(1-p)^{\,n-k},
+\end{equation}
+where $e_k(G)$ is the number of sets of $k$ vertices with the event. In Lean these are
+\lean{nodeSplitPoly G} and \lean{nodeSilentPoly G}, written exactly as~\eqref{eq:node} with
+$p=X$ (the general form is \lean{failPoly}). Apart from the convention for the empty set, the split
+probability is the complement of the node reliability $\operatorname{NRel}$ studied by Brown and
+Mol~\cite{BrownMol} (at least one vertex survives and the survivors induce a connected graph):
+$P_{\mathrm{split}}(G;p)=1-\operatorname{NRel}(G;1-p)-p^{n}$. The silent event is our own choice,
+made for a network in which vertices watch their neighbours.
+
+\paragraph{Vertex connectivity and leading terms.}
+For the vertex connectivity we use the definitions \lean{IsKConnected} and
+\lean{vertexConnectivity} of the formal-conjectures repository~\cite{FormalConjectures},
+unchanged apart from the namespace, since Mathlib has edge connectivity but no vertex
+connectivity: $G$ is $k$-connected if it has more than $k$ vertices and stays connected after the
+removal of any fewer than $k$ vertices. The check is a test that the kernel can run: a vertex set
+is one natural number with one bit per vertex, and the set reached from the first survivor grows
+by passes over a table of neighbour masks; \lean{okMask\_sound} says what a passed test means.
+The test is run on \emph{every} set of at most $d$ vertices, $176$ sets for the Petersen graph
+($d=3$) and $31{,}931$ for the icosidodecahedral graph ($d=4$), in theorems of at most $8000$ sets
+each, because the kernel frees its memory only between theorems.
+
+In the next two theorems the Lean names are given without the prefix \lean{petersen10\_} or
+\lean{icosidodecahedron\_}.
+
+\begin{theorem}[\lean{vertexConnectivity}, \lean{nodeSplit\_iff}]\label{thm:nodeconn}
+The Petersen graph has vertex connectivity~$3$ and the icosidodecahedral graph has vertex
+connectivity~$4$, equal to the degree in both cases. A set of exactly $d$ failed vertices ($d$ the
+degree) splits the survivors exactly when it is the neighbourhood of a vertex. Consequently the
+split probability is $10p^3+O(p^4)$ and $30p^4+O(p^5)$, and the probability of a silent failure is
+$10p^4+O(p^5)$ and $30p^5+O(p^6)$.
+\end{theorem}
+In Lean the leading terms are the theorems ending in \lean{Poly\_dvd} and \lean{Poly\_coeff}.
+They follow from general lemmas for regular graphs (\lean{coeff\_nodeSplitPoly},
+\lean{coeff\_nodeSilentPoly}) and are also special cases of Theorem~\ref{thm:nodecounts} below.
+
+\paragraph{Every coefficient.}
+For the full lists we use two counters over the vertices in a fixed order, each adding the
+choices ``fails'' and ``survives''. The first keeps one label per vertex, two survivors carrying
+the same label exactly when the survivors processed so far join them (a union--find), and at the
+end asks whether all survivors carry one label. The second keeps the mask of failed vertices that
+have no surviving neighbour yet. A Mathlib proof (\lean{gen\_cnt\_eq\_sum},
+\lean{good\_iff\_not\_nodeSplit}, and the same for the second counter) ties the counters to
+\lean{NodeSplit} and \lean{NodeSilent}. As in Section~\ref{sec:frontier}, the runs are replaced by
+tables, one per vertex step, whose rows are the states that can still matter: a vertex whose
+neighbours are all processed is retired and the labels are renamed canonically, with proofs that
+this changes no count. A script computes the tables, and the kernel checks every row against the
+table of the next step. The tables have $255$ and $258$ rows for the Petersen graph, and $26{,}932$
+(split) and $10{,}051$ (silent) rows for the icosidodecahedral graph. Kernel memory grows with the
+number of rows per theorem, so the larger tables are checked in theorems of $250$ rows.
+
+\begin{theorem}[\lean{nodeSplitPoly}, \lean{nodeSilentPoly}]\label{thm:nodecounts}
+For the Petersen graph the coefficients $e_0,\dots,e_{10}$ of~\eqref{eq:node} are
+\begin{align*}
+\text{survivors split:}\quad & (0,0,0,10,65,120,140,90,30,0,0),\\
+\text{silent failure:}\quad & (0,0,0,0,10,60,135,110,45,10,1).
+\end{align*}
+For the icosidodecahedral graph they are the entries of Table~\ref{tab:ico-node}.
+\end{theorem}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{rrr@{\qquad}rrr}
+\toprule
+$k$ & split & silent & $k$ & split & silent\\
+\midrule
+4 & 30 & 0 & 18 & 85\,709\,775 & 69\,815\,040\\
+5 & 822 & 30 & 19 & 54\,308\,940 & 49\,043\,130\\
+6 & 10\,920 & 750 & 20 & 29\,920\,257 & 28\,740\,687\\
+7 & 93\,480 & 8\,940 & 21 & 14\,259\,450 & 14\,113\,620\\
+8 & 576\,465 & 67\,620 & 22 & 5\,834\,955 & 5\,837\,205\\
+9 & 2\,698\,760 & 364\,340 & 23 & 2\,029\,080 & 2\,035\,260\\
+10 & 9\,790\,038 & 1\,487\,817 & 24 & 591\,275 & 593\,770\\
+11 & 27\,497\,640 & 4\,781\,220 & 25 & 141\,564 & 142\,506\\
+12 & 59\,194\,430 & 12\,386\,690 & 26 & 27\,045 & 27\,405\\
+13 & 98\,140\,350 & 26\,277\,510 & 27 & 3\,920 & 4\,060\\
+14 & 131\,259\,555 & 46\,095\,255 & 28 & 375 & 435\\
+15 & 147\,135\,384 & 67\,226\,098 & 29 & 0 & 30\\
+16 & 141\,421\,935 & 81\,700\,950 & 30 & 0 & 1\\
+17 & 117\,927\,150 & 82\,756\,890 & & & \\
+\bottomrule
+\end{tabular}
+\caption{Number of sets of exactly $k$ failed vertices of the icosidodecahedral graph that split
+the survivors, and that contain a silent failure. Both counts are $0$ for $k\le 3$.}\label{tab:ico-node}
+\end{table}
+
+\paragraph{Checks and cost.}
+A Python program written separately from the generators recomputes all four lists by a dynamic
+program over the vertices and, for the Petersen graph, by brute force over all $1024$ sets; it
+agrees with the lists in Lean. A second script regenerates every node-failure file byte for
+byte. Evaluated exactly, the split probability is $9.944\times10^{-6}$ (Petersen) and
+$3.043\times10^{-7}$ (icosidodecahedral) at $p=0.01$, and $9.045\times10^{-3}$ and
+$3.514\times10^{-3}$ at $p=0.1$; a silent failure has probability $9.999\times10^{-8}$ and
+$2.999\times10^{-9}$ at $p=0.01$. On the laptop of Section~\ref{sec:counter} the vertex-set tests
+take under half a minute, and the count tables 54~minutes when checked one after the other
+(a few seconds of that for the Petersen graph). The method does not reach much further as it
+stands: for the $4$-regular graphs on $60$ vertices we tried, the count tables would have millions
+of rows, and only the vertex connectivity and the leading terms were feasible.
+
 \section{Trusted base, limits, and reproduction}\label{sec:trust}
 
 \paragraph{What has to be trusted.}
 The Lean~4 kernel, including its arbitrary-precision arithmetic on natural-number literals; the
 definitions of Mathlib that occur in the statements (\lean{SimpleGraph}, \lean{fromEdgeSet},
 \lean{Connected}, \lean{Finset}, \lean{Polynomial}); the definition of \lean{relPoly} quoted in
-Section~\ref{sec:statements}; and the two edge lists. For every theorem named in this note the command \lean{\#print axioms} reports no axiom other
+Section~\ref{sec:statements}, and for Section~\ref{sec:nodes} the definitions
+\lean{IsKConnected}, \lean{vertexConnectivity}, \lean{NodeSplit}, \lean{NodeSilent},
+\lean{failPoly}, \lean{nodeSplitPoly} and \lean{nodeSilentPoly}; and the two edge lists. For every theorem named in this note the command \lean{\#print axioms} reports no axiom other
 than \lean{propext}, \lean{Classical.choice} and \lean{Quot.sound} (the pure kernel run
-\lean{petersen10\_count} uses \lean{propext} only); the repository contains the file that produces this report. Classical choice enters
+\lean{petersen10\_count} uses \lean{propext} only, and the soundness lemmas of the vertex-set
+test use fewer axioms still); the repository contains the file that produces this report. Classical choice enters
 through the decidability of connectedness in the statements and through Mathlib; the
 computations themselves are constructive evaluations. The Python generator, the hints and the
 edge order are not trusted.
@@ -399,21 +520,31 @@ The table checker as written packs labels into $5$ bits and counts into $64$ bit
 applies to graphs with at most $32$ vertices and $63$ edges. Both are parameters of the packing,
 not of the method. The cost is governed by the number of rows, hence by the frontier width of
 the edge order, as for any frontier method; the vertex order used for the icosidodecahedral graph is stored in the
-repository. The development treats simple graphs and the all-terminal polynomial
-only.
+repository. The development treats simple graphs, the all-terminal polynomial for edge failures, and the
+two vertex-failure events of Section~\ref{sec:nodes} only.
 
 \paragraph{Reproduction.}
 With \lean{elan} installed, \lean{lake exe cache get} followed by \lean{lake build} in the
 repository checks everything; \lean{lake env lean Audit.lean} prints the axiom report.
-\lean{python3 scripts/gen\_frontier.py .} regenerates the table files byte for byte.
+\lean{python3 scripts/gen\_frontier.py .} regenerates the table files byte for byte, and
+\lean{bash scripts/node/regenerate.sh} does the same for the vertex-failure files.
 
 \paragraph{Use of AI tools.}
 The Lean development, the generator scripts and the text of this note were written with the help of Claude (Anthropic), an AI model, working under the direction of the author. The author has read all of it and takes responsibility for the content. The correctness of the theorems does not rest on that process: it is checked by the Lean kernel.
 
 \begin{thebibliography}{99}
 
+\bibitem{BrownMol}
+J.~I. Brown and L.~Mol, The shape of node reliability, preprint
+\href{https://arxiv.org/abs/1703.10573}{arXiv:1703.10573}, 2017; journal version
+\href{https://doi.org/10.1016/j.dam.2017.11.035}{doi:10.1016/j.dam.2017.11.035}.
+
 \bibitem{Colbourn}
 C.~J. Colbourn, \emph{The Combinatorics of Network Reliability}, Oxford University Press, 1987.
+
+\bibitem{FormalConjectures}
+Google DeepMind, \emph{Formal Conjectures}, software repository,
+\url{https://github.com/google-deepmind/formal-conjectures}, 2025.
 
 \bibitem{Gonthier}
 G.~Gonthier, Formal proof---the four-color theorem, \emph{Notices of the American Mathematical

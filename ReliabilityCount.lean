@@ -5,3 +5,7 @@ import ReliabilityCount.Petersen.Count
 import ReliabilityCount.Petersen.Frontier
 import ReliabilityCount.Icosidodecahedron.Graph
 import ReliabilityCount.Icosidodecahedron.Count
+import ReliabilityCount.Petersen.NodeConn
+import ReliabilityCount.Petersen.NodeCount
+import ReliabilityCount.Icosidodecahedron.NodeConn
+import ReliabilityCount.Icosidodecahedron.NodeCount
